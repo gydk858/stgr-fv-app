@@ -16,6 +16,8 @@ export default function EmployeesClient() {
   const [store, setStore] = useState(null)
   const [employees, setEmployees] = useState([])
   const [cardMap, setCardMap] = useState({})
+  // 退勤忘れの自動メンション用の Discord 登録（user_id → 登録日時）
+  const [discordMap, setDiscordMap] = useState({})
 
   const [statusFilter, setStatusFilter] = useState('active')
   const [searchText, setSearchText] = useState('')
@@ -47,7 +49,7 @@ export default function EmployeesClient() {
   }
 
   const fetchEmployees = async () => {
-    const { store: storeData, employees: employeeRows, cards } = await adminGet('/api/admin-staff', {
+    const { store: storeData, employees: employeeRows, cards, discord_links: discordLinks } = await adminGet('/api/admin-staff', {
       view: 'employees',
     })
 
@@ -72,6 +74,12 @@ export default function EmployeesClient() {
       map[String(card.user_id)] = card
     })
     setCardMap(map)
+
+    const links = {}
+    ;(discordLinks || []).forEach((link) => {
+      links[String(link.user_id)] = link.updated_at
+    })
+    setDiscordMap(links)
 
     return rows
   }
@@ -150,6 +158,24 @@ export default function EmployeesClient() {
           ? `${employee.staff_code} の保存に失敗しました: ${error.message}`
           : `${employee.staff_code} の保存に失敗しました`
       )
+    } finally {
+      setSavingUserId(null)
+    }
+  }
+
+  // Discord の登録を消す。次に本人が Discord で「出勤」を押すと登録し直される。
+  const clearDiscordLink = async (employee) => {
+    const label = employee.employee_name || employee.staff_code
+    if (!window.confirm(`${label} の Discord の登録を消しますか？次に本人が Discord で「出勤」を押すと、登録し直されます。`)) return
+    setSavingUserId(employee.user_id)
+    setMessage(`${employee.staff_code} を保存中です...`)
+    try {
+      await adminPost('/api/admin-staff', { action: 'clear_discord_link', user_id: Number(employee.user_id) })
+      await fetchEmployees()
+      setMessage(`${label} の Discord の登録を消しました`)
+    } catch (error) {
+      console.error(error)
+      setMessage(error instanceof Error ? `Discord の登録を消せませんでした（失敗）: ${error.message}` : 'Discord の登録を消せませんでした（失敗）')
     } finally {
       setSavingUserId(null)
     }
@@ -368,6 +394,7 @@ export default function EmployeesClient() {
                   <th scope="col">グレード</th>
                   <th scope="col">在籍</th>
                   <th scope="col" style={{ textAlign: 'right' }}>カードの出勤数</th>
+                  <th scope="col">Discord</th>
                   <th scope="col">メモ</th>
                   <th scope="col"><span style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden' }}>操作</span></th>
                 </tr>
@@ -389,7 +416,7 @@ export default function EmployeesClient() {
                   if (editingUserId === employee.user_id) {
                     return (
                       <tr key={employee.user_id} style={{ background: '#fbf7ef' }}>
-                        <td colSpan={6} style={{ borderLeft: '3px solid #dcc79e', padding: 14 }}>
+                        <td colSpan={7} style={{ borderLeft: '3px solid #dcc79e', padding: 14 }}>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                             <span style={{ fontSize: 12, fontWeight: 700, color: '#8a6f45' }}>{employee.staff_code} を編集中</span>
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10 }}>
@@ -422,6 +449,25 @@ export default function EmployeesClient() {
                                   disabled={!isRetired}
                                 />
                               </label>
+                            </div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, fontSize: 13 }}>
+                              <span style={{ fontWeight: 700, color: '#6f665c' }}>Discord</span>
+                              {discordMap[String(employee.user_id)] ? (
+                                <>
+                                  <span>登録済み（{String(discordMap[String(employee.user_id)]).slice(0, 10)}）</span>
+                                  <button
+                                    type="button"
+                                    className={`${s.btn} ${s.btnSmall}`}
+                                    onClick={() => clearDiscordLink(employee)}
+                                    disabled={isSaving}
+                                    style={{ background: 'transparent', color: '#b8573f', border: '1px solid #e3c2b8' }}
+                                  >
+                                    登録を消す
+                                  </button>
+                                </>
+                              ) : (
+                                <span className={s.muted}>未登録（本人が Discord で「出勤」を押すと登録されます）</span>
+                              )}
                             </div>
                             <label className={s.field}>
                               メモ
@@ -476,6 +522,13 @@ export default function EmployeesClient() {
                           <span style={{ color: '#b9ae9f' }}>−</span>
                         )}
                       </td>
+                      <td>
+                        {discordMap[String(employee.user_id)] ? (
+                          <span className={s.pill} style={{ background: '#e7eee4', color: '#34503a', fontSize: 12, fontWeight: 700 }}>登録済み</span>
+                        ) : (
+                          <span className={s.pill} style={{ background: '#faf6ee', color: '#6f665c', border: '1px solid #e4dacb', fontSize: 12, fontWeight: 700 }}>未登録</span>
+                        )}
+                      </td>
                       <td className={s.muted} style={{ fontSize: 13 }}>{employee.employee_note || '—'}</td>
                       <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <button
@@ -499,7 +552,7 @@ export default function EmployeesClient() {
           </div>
         )}
         <p className={s.muted} style={{ margin: 0, fontSize: 12 }}>
-          「直す」を押すと、その行がその場で編集欄に開きます。退職にしても、過去の給与履歴は消えません。「カード」を押すと、カード操作のタブでその人のカードが開きます。
+          「直す」を押すと、その行がその場で編集欄に開きます。退職にしても、過去の給与履歴は消えません。「カード」を押すと、カード操作のタブでその人のカードが開きます。「Discord」は、退勤忘れのお知らせ（毎朝4時）の送り先が登録されているかです。本人が Discord のスレッドで「出勤」を押すと自動で登録されます（管理者権限の人が押したときは登録しません）。
         </p>
       </section>
     </>

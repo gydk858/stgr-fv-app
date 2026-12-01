@@ -184,6 +184,7 @@ GTA 内の印刷物や、配布済みの URL から参照されています。**
 | 管理ログイン | `ADMIN_PASSWORD` |
 | Discord | `DISCORD_STAMP_APPLICATION_ID`、`DISCORD_STAMP_BOT_TOKEN`、`DISCORD_STAMP_PUBLIC_KEY`、`DISCORD_BINGO_APPLICATION_ID`、`DISCORD_BINGO_BOT_TOKEN`、`DISCORD_BINGO_PUBLIC_KEY` |
 | 定期更新 | `HUNTER_REFRESH_SECRET`、`BAMBI_APP_URL`（GitHub Actions 側） |
+| 退勤忘れのお知らせ | `CLOCKOUT_REMINDER_SECRET`（Vercel 側。Supabase Vault の `clockout_reminder_secret` と同じ値） |
 
 - **[未確認]** Vercel 本番環境に登録されている変数の一覧。
 
@@ -782,6 +783,13 @@ GitHub の公開 API（認証なし・読み取りのみ）で、11/15 07:16（�
 - 受付担当は画面を開くたびに空から始まる（以前の、ブラウザに覚えさせた前回の担当者を自動で入れる仕組みは外した）。同じ画面を開いている間は、選んだ担当者がそのまま残る。
 - 受付担当が空のまま「買取を確定・討伐数へ反映」「サイズを保存」を押すと、ボタンの近くに「受付担当が入力されていません」と出して止める（以前はボタンが押せないだけだった）。買取の確定時の入力エラーは、履歴の読み込みエラーと別の欄に出す。
 - **[確認済]** ローカル：初期値が空、未選択での買取・サイズ保存がエラーで止まる、担当を選ぶとエラーが消える。データの変更なし。
+
+### 2026-12-01：退勤忘れの自動メンション（ユーザー依頼）
+
+- 毎日 4:00（日本時間）に、前日の勤務記録で退勤が押されていない人へ、Stamp Bot が本人の Discord スレッドでメンションする。文面は「@本人　11/30 の退勤が押されていません。下の「修正」ボタンから、11/30を指定して退勤時刻を入力してください。」（ユーザー指定）。メッセージに「修正」ボタンを付け、押すと対象日が最初から入った勤務時間修正の画面が開く（custom_id `staff:fix:<user_id>:<YYYY-MM-DD>`。従来の `staff:fix:<user_id>` はそのまま当日）。
+- **送り先の登録**：本人がスレッドの従業員カードで「出勤」ボタンを押したときに、押した人の Discord ユーザー ID とスレッド ID を `staff_discord_links` に記録する（スラッシュコマンドの出勤では記録しない）。Discord の「管理者」権限を持つ人が押した場合は記録しない（店長が代わりに押しても店長の ID にならないように）。管理画面「従業員」に登録済み／未登録を表示し、編集欄から「登録を消す」ができる。
+- **送信**：pg_cron ジョブ `clockout-reminder`（`0 19 * * *`、UTC）→ `ops.dispatch_clockout_reminder()` → `POST /api/cron/clockout-reminder`（Vault の合言葉を Bearer で送る。Vercel の `CLOCKOUT_REMINDER_SECRET` と照合）。対象は前日（営業日）の status=open の勤務記録で、登録済みのもの。1つの勤務記録に1回だけ送り、結果は `staff_clockout_reminders`（sent / failed とエラー内容）に残す。失敗しても再送はしない。未登録の人と前日より古い記録は送らない（ホームには従来どおり出る）。`?dry_run=1`（と `&day=YYYY-MM-DD`）で送らずに対象だけを返す。
+- SQL・確認方法・戻し方：`docs/ops/clockout-reminder.sql`。表2つは本番に作成済み（RLS 有効・ポリシーなし、anon/authenticated の権限なし）。
 
 ## 12. 今後の開発手順
 

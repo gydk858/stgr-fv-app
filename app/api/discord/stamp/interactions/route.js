@@ -847,6 +847,42 @@ async function processStaffClockIn({ req, userId, actedBy }) {
   return await getStaffCardWithStatusByUserIdOrThrow(supabase, userId);
 }
 
+// 退勤忘れの自動メンション用（2026-12-01）：本人がスレッドで「出勤」ボタンを押したときに、
+// 押した人の Discord ユーザー ID とスレッドを記録する。Discord の「管理者」権限を持つ人（店長など）が
+// 代わりに押した場合は記録しない。記録に失敗しても出勤の処理は止めない。
+const DISCORD_ADMINISTRATOR = 1n << 3n;
+
+function isDiscordAdministrator(body) {
+  try {
+    return (BigInt(body?.member?.permissions ?? "0") & DISCORD_ADMINISTRATOR) !== 0n;
+  } catch {
+    return false;
+  }
+}
+
+async function rememberStaffDiscordLink(body, userId) {
+  try {
+    const discordUserId = body?.member?.user?.id;
+    const channelId = body?.channel_id;
+    if (!body?.guild_id || !discordUserId || !channelId) return;
+    if (isDiscordAdministrator(body)) return;
+
+    const supabase = createSupabaseClient();
+    const { error } = await supabase.from("staff_discord_links").upsert(
+      {
+        user_id: Number(userId),
+        discord_user_id: String(discordUserId),
+        thread_channel_id: String(channelId),
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id" }
+    );
+    if (error) console.error("staff discord link save failed", { userId });
+  } catch {
+    console.error("staff discord link save failed", { userId });
+  }
+}
+
 async function processStaffClockOut({ req, userId, actedBy }) {
   const supabase = createSupabaseClient();
 
@@ -1048,8 +1084,11 @@ async function processNameUpdate({ req, userId, name }) {
   return await getStampCardOrThrow(supabase, userId);
 }
 
-function createStaffFixModal(userId) {
-  const defaultWorkDate = getJstWorkDateString();
+// workDate を渡すと、対象日を最初から入れておく（退勤忘れのお知らせの「修正」ボタン用）
+function createStaffFixModal(userId, workDate) {
+  const defaultWorkDate = /^\d{4}-\d{2}-\d{2}$/.test(String(workDate ?? ""))
+    ? workDate
+    : getJstWorkDateString();
 
   return {
     type: 9,
@@ -1259,8 +1298,8 @@ export async function POST(req) {
     }
 
     if (customId.startsWith("staff:fix:")) {
-      const userId = customId.split(":")[2];
-      return Response.json(createStaffFixModal(userId));
+      const [, , userId, workDate] = customId.split(":");
+      return Response.json(createStaffFixModal(userId, workDate));
     }
 
     const interactionId = body.id;
@@ -1322,6 +1361,7 @@ export async function POST(req) {
             userId,
             actedBy: operatorName,
           });
+          await rememberStaffDiscordLink(body, userId);
           actionMessage = `${operatorName} さんが出勤しました。`;
         } else if (action === "clockout" || action === "remove") {
           updatedCard = await processStaffClockOut({

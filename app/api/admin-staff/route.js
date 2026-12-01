@@ -109,7 +109,15 @@ const views = {
 
     const userIds = (employees || []).map(e => e.user_id).filter(id => id !== null && id !== undefined)
     let cards = []
+    // 退勤忘れの自動メンション用の Discord 登録（登録の有無と日時だけを返す）
+    let discordLinks = []
     if (userIds.length) {
+      const { data: links, error: linkError } = await timing.measure('discord', db
+        .from('staff_discord_links')
+        .select('user_id, updated_at')
+        .in('user_id', userIds))
+      if (linkError) throw linkError
+      discordLinks = links || []
       const { data, error: cardError } = await timing.measure('cards', db
         .from('v_staff_stamp_cards_current')
         .select('user_id, staff_code, current_count, max_count, card_id, card_status, program_code')
@@ -119,7 +127,7 @@ const views = {
       if (cardError) throw cardError
       cards = data || []
     }
-    return { store, employees: employees || [], cards }
+    return { store, employees: employees || [], cards, discord_links: discordLinks }
   },
 
   // 従業員カード（/admin/staff/card）：従業員コードで検索
@@ -181,6 +189,23 @@ const actions = {
       p_updated_by: 'admin_ui',
     })
     if (gradeError) throw gradeError
+    return { ok: true }
+  },
+
+  // 退勤忘れの自動メンション用の Discord 登録を消す。次に本人が Discord で「出勤」を押すと登録し直される。
+  async clear_discord_link(db, body) {
+    const userId = intParam(body.user_id, 'user_id', { min: 1 })
+    const store = await currentStore(db, { activeOnly: true })
+    const { data: own, error: ownError } = await db
+      .from('employee_profiles')
+      .select('user_id')
+      .eq('user_id', userId)
+      .eq('store_id', store.store_id)
+      .maybeSingle()
+    if (ownError) throw ownError
+    if (!own) throw new InputError('対象の従業員が見つかりません。')
+    const { error } = await db.from('staff_discord_links').delete().eq('user_id', userId)
+    if (error) throw error
     return { ok: true }
   },
 
