@@ -44,19 +44,54 @@ function reminderMessage(link, session) {
   }
 }
 
-async function sendToThread(channelId, payload) {
+function discord(path, init = {}) {
   const token = process.env.DISCORD_STAMP_BOT_TOKEN
   if (!token) throw new Error('Discord の設定が不足しています。')
-  const res = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
-    method: 'POST',
+  return fetch(`https://discord.com/api/v10${path}`, {
+    ...init,
     headers: { 'Content-Type': 'application/json', Authorization: `Bot ${token}` },
-    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(8000),
   })
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(`Discord ${res.status} ${text.slice(0, 300)}`)
+}
+
+async function discordError(res) {
+  const text = await res.text().catch(() => '')
+  return new Error(`Discord ${res.status} ${text.slice(0, 300)}`)
+}
+
+// 従業員のスレッドはプライベートスレッド。ボットは「ボタンへの返事」以外では書き込めないため、
+// 送る前にスレッドに参加する（#スタンプ更新 で Stamp Bot に「スレッドの管理」権限が必要。2026-12-05）。
+async function joinThread(channelId) {
+  const res = await discord(`/channels/${channelId}/thread-members/@me`, { method: 'PUT' })
+  if (!res.ok && res.status !== 204) throw await discordError(res)
+}
+
+async function sendToThread(channelId, payload) {
+  await joinThread(channelId)
+  const res = await discord(`/channels/${channelId}/messages`, { method: 'POST', body: JSON.stringify(payload) })
+  if (!res.ok) throw await discordError(res)
+}
+
+// 確認用（dry_run）：登録済みの各スレッドを、ボットが見られるかだけを確かめる。書き込みも参加もしない。
+async function checkAccess(db, userIds, nameByUser) {
+  const { data: links, error } = await db
+    .from('staff_discord_links')
+    .select('user_id, thread_channel_id')
+    .in('user_id', userIds)
+  if (error) throw error
+  const results = []
+  for (const link of links || []) {
+    const name = nameByUser.get(String(link.user_id))
+    try {
+      const res = await discord(`/channels/${link.thread_channel_id}`)
+      if (!res.ok) throw await discordError(res)
+      const channel = await res.json()
+      results.push({ name, ok: true, archived: !!channel?.thread_metadata?.archived })
+    } catch (e) {
+      results.push({ name, ok: false, error: String(e?.message || e).slice(0, 200) })
+    }
   }
+  return results
 }
 
 async function run({ dryRun, day }) {
@@ -72,6 +107,8 @@ async function run({ dryRun, day }) {
   if (employeeError) throw employeeError
   const userIds = (employees || []).map(e => Number(e.user_id))
   if (!userIds.length) return { target_day: targetDay, results: [] }
+  const nameByUser = new Map((employees || []).map(e => [String(e.user_id), e.employee_name || e.staff_code]))
+  const access = dryRun ? { access: await checkAccess(db, userIds, nameByUser) } : {}
 
   const { data: sessions, error: sessionError } = await db
     .from('staff_work_sessions')
@@ -80,7 +117,7 @@ async function run({ dryRun, day }) {
     .eq('work_date', targetDay)
     .in('user_id', userIds)
   if (sessionError) throw sessionError
-  if (!(sessions || []).length) return { target_day: targetDay, results: [] }
+  if (!(sessions || []).length) return { target_day: targetDay, results: [], ...access }
 
   const sessionIds = sessions.map(s => s.work_session_id)
   const [{ data: links, error: linkError }, { data: done, error: doneError }] = await Promise.all([
@@ -92,7 +129,6 @@ async function run({ dryRun, day }) {
 
   const linkByUser = new Map((links || []).map(l => [String(l.user_id), l]))
   const doneIds = new Set((done || []).map(d => String(d.work_session_id)))
-  const nameByUser = new Map((employees || []).map(e => [String(e.user_id), e.employee_name || e.staff_code]))
 
   const results = []
   for (const session of sessions) {
@@ -129,7 +165,7 @@ async function run({ dryRun, day }) {
       results.push({ ...base, result: 'failed', error: message })
     }
   }
-  return { target_day: targetDay, results }
+  return { target_day: targetDay, results, ...access }
 }
 
 export async function POST(request) {

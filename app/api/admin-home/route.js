@@ -88,6 +88,20 @@ async function summary(db, timing) {
     if (error) throw error
     openSessions = data || []
   }
+  // 退勤忘れのお知らせ（毎朝4時の Discord メンション）で、直近7日に送れなかったもの
+  let reminderFailures = []
+  if (userIds.length) {
+    const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString()
+    const { data, error } = await timing.measure('db', db.from('staff_clockout_reminders')
+      .select('user_id, work_date')
+      .eq('status', 'failed').gte('sent_at', since).in('user_id', userIds)
+      .order('work_date', { ascending: true }))
+    if (error) throw error
+    reminderFailures = (data || []).map(r => ({
+      name: staffByUser.get(String(r.user_id))?.employee_name || staffByUser.get(String(r.user_id))?.staff_code || String(r.user_id),
+      work_date: r.work_date,
+    }))
+  }
   const working = openSessions
     .filter(s => s.work_date === today)
     .map(s => ({ staff_code: s.staff_code, name: staffByUser.get(String(s.user_id))?.employee_name || s.staff_code, clock_in_at: s.clock_in_at }))
@@ -126,6 +140,7 @@ async function summary(db, timing) {
       working,
       today_attendance: (attendance || []).reduce((sum, a) => sum + Number(a.amount || 0), 0),
       forgotten_sessions: forgotten,
+      reminder_failures: reminderFailures,
     },
     hunting: {
       today_count: (purchases || []).length,

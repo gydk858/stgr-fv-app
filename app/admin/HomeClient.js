@@ -190,6 +190,7 @@ export default function HomeClient() {
   const current = payroll?.current
   const unlocked = payroll?.unlocked_past || []
   const forgotten = staff?.forgotten_sessions || []
+  const reminderFailures = staff?.reminder_failures || []
 
   // 画像の自動更新：最新の実行の結果
   let refreshAlert
@@ -231,7 +232,13 @@ export default function HomeClient() {
             {unlocked.map((p) => `${p.target_month}月${HALF_LABEL[p.half_type] || ''}`).join('・')}）
           </Alert>
         )}
-        {forgotten.length === 0 && unlocked.length === 0 && <Alert kind="ok">勤務記録と給与の確定に、気になる点はありません。</Alert>}
+        {/* 退勤忘れのお知らせ（毎朝4時）を Discord に送れなかったもの（直近7日。2026-12-05） */}
+        {reminderFailures.map((r) => (
+          <Alert key={`reminder-${r.name}-${r.work_date}`} kind="warn">
+            退勤忘れのお知らせを Discord に送れませんでした：{md(r.work_date)} {r.name}
+          </Alert>
+        ))}
+        {forgotten.length === 0 && unlocked.length === 0 && reminderFailures.length === 0 && <Alert kind="ok">勤務記録と給与の確定に、気になる点はありません。</Alert>}
         {refreshAlert}
       </section>
 
